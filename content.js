@@ -6,10 +6,10 @@
 
   function parse(href) {
     let u; try { u = new URL(href); } catch { return null; }
-    const rk = u.searchParams.get("resourcekey");
+    const rk = u.searchParams.get("resourcekey"), office = u.searchParams.get("rtpof") === "true";
     let m;
     if (u.hostname === "docs.google.com" && (m = u.pathname.match(/\/(document|spreadsheets|presentation)(?:\/u\/\d+)?\/d\/([\w-]{15,})/)))
-      return { kind: m[1], id: m[2], rk };
+      return { kind: m[1], id: m[2], rk, office };
     if (u.hostname === "drive.google.com") {
       if (u.pathname.includes("/folders/")) return null;
       m = u.pathname.match(/\/file(?:\/u\/\d+)?\/d\/([\w-]{15,})/);
@@ -19,14 +19,25 @@
     return null;
   }
 
-  function urlFor(f) {
-    const base = {
-      file: `https://drive.usercontent.google.com/download?id=${f.id}&export=download&confirm=t`,
-      document: `https://docs.google.com/document/d/${f.id}/export?format=docx`,
-      spreadsheets: `https://docs.google.com/spreadsheets/d/${f.id}/export?format=xlsx`,
-      presentation: `https://docs.google.com/presentation/d/${f.id}/export/pptx?`,
-    }[f.kind];
-    return base + "&authuser=" + account() + (f.rk ? "&resourcekey=" + encodeURIComponent(f.rk) : "");
+  // Several ways to fetch the same file, best guess first. An uploaded .docx often has a
+  // docs.google.com link (rtpof=true) but can't be "exported", only downloaded from Drive.
+  function urlsFor(f) {
+    const id = f.id;
+    const raw = [
+      `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
+      `https://drive.google.com/uc?export=download&id=${id}&confirm=t`,
+    ];
+    const exp = {
+      document: `https://docs.google.com/document/d/${id}/export?format=docx`,
+      spreadsheets: `https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`,
+      presentation: `https://docs.google.com/presentation/d/${id}/export/pptx?`,
+    };
+    const list = f.kind === "file" ? [...raw, exp.document, exp.presentation, exp.spreadsheets]
+      : f.office ? [...raw, exp[f.kind]] : [exp[f.kind], ...raw];
+    const accounts = [...new Set([account(), "0", "1", "2", "3"])];
+    const rk = f.rk ? "&resourcekey=" + encodeURIComponent(f.rk) : "";
+    return accounts.flatMap((n, i) => (i ? list.slice(0, 2).concat(f.kind === "file" || f.office ? [] : [exp[f.kind]]) : list)
+      .map(u => u + "&authuser=" + n + rk));
   }
 
   function nameOf(a) {
@@ -167,11 +178,16 @@
     await Promise.all([0, 1, 2].map(async () => {
       for (let f; (f = queue.shift()); ) {
         f.status = "downloading…"; render();
-        const r = await new Promise(res => {
-          waiters.set(f.key, res);
-          try { port.postMessage({ type: "download", key: f.key, url: urlFor(f), folder }); }
-          catch { res({ ok: false, error: "interrupted, try again" }); }
-        });
+        let r;
+        for (const url of urlsFor(f)) {
+          r = await new Promise(res => {
+            waiters.set(f.key, res);
+            try { port.postMessage({ type: "download", key: f.key, url, folder }); }
+            catch { res({ ok: false, error: "interrupted, try again" }); }
+          });
+          if (r.ok || /interrupted|USER_CANCELED|FILE_/.test(r.error || "")) break;
+          await sleep(300);
+        }
         waiters.delete(f.key);
         f.status = r.ok ? "✅ done" : "❌ " + (r.error || "failed");
         if (r.ok) f.checked = false;

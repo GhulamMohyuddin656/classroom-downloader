@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Classroom Bulk Downloader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Select files from a Google Classroom class and download them all at once.",
   "permissions": ["downloads"],
   "host_permissions": [
