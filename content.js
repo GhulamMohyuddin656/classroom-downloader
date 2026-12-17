@@ -24,6 +24,8 @@
   function urlsFor(f) {
     const id = f.id;
     const raw = [
+      // exactly what Drive's own download button requests
+      `https://drive.usercontent.google.com/download?id=${id}&export=download`,
       `https://drive.usercontent.google.com/download?id=${id}&export=download&confirm=t`,
       `https://drive.google.com/uc?export=download&id=${id}&confirm=t`,
     ];
@@ -36,7 +38,7 @@
       : f.office ? [...raw, exp[f.kind]] : [exp[f.kind], ...raw];
     const accounts = [...new Set([account(), "0", "1", "2", "3"])];
     const rk = f.rk ? "&resourcekey=" + encodeURIComponent(f.rk) : "";
-    return accounts.flatMap((n, i) => (i ? list.slice(0, 2).concat(f.kind === "file" || f.office ? [] : [exp[f.kind]]) : list)
+    return accounts.flatMap((n, i) => (i ? [f.kind === "file" || f.office ? raw[0] : exp[f.kind]] : f.kind === "file" || f.office ? raw : [exp[f.kind], raw[0]])
       .map(u => u + "&authuser=" + n + rk));
   }
 
@@ -178,18 +180,19 @@
     await Promise.all([0, 1, 2].map(async () => {
       for (let f; (f = queue.shift()); ) {
         f.status = "downloading…"; render();
-        let r;
+        let r, first;
         for (const url of urlsFor(f)) {
           r = await new Promise(res => {
             waiters.set(f.key, res);
             try { port.postMessage({ type: "download", key: f.key, url, folder }); }
             catch { res({ ok: false, error: "interrupted, try again" }); }
           });
+          first ||= r.error;
           if (r.ok || /interrupted|USER_CANCELED|FILE_/.test(r.error || "")) break;
           await sleep(300);
         }
         waiters.delete(f.key);
-        f.status = r.ok ? "✅ done" : "❌ " + (r.error || "failed");
+        f.status = r.ok ? "✅ done" : "❌ " + (first || r.error || "failed");
         if (r.ok) f.checked = false;
         render();
         await sleep(400);
